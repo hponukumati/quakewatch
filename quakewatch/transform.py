@@ -19,11 +19,11 @@ from quakewatch.errors import DataQualityError
 
 MAG_MIN, MAG_MAX = -2.0, 10.0
 MAX_REJECT_RATIO = 0.20
-MAX_ID_LEN, MAX_PLACE_LEN = 64, 200
+MAX_ID_LEN, MAX_PLACE_LEN, MAX_LABEL_LEN = 64, 200, 32
 MAX_TIME_MS = 4_102_444_800_000  # 2100-01-01 UTC: later is corrupt (and overflows pandas)
 COLUMNS = [
-    "id", "time_ms", "updated_ms", "mag", "place", "region",
-    "mag_class", "latitude", "longitude", "depth_km",
+    "id", "time_ms", "updated_ms", "mag", "place", "region", "mag_class",
+    "latitude", "longitude", "depth_km", "event_type", "status", "mag_type",
 ]  # fmt: skip
 # (exclusive upper bound, label), the USGS / Michigan Tech magnitude classes.
 MAG_CLASSES = (
@@ -31,11 +31,11 @@ MAG_CLASSES = (
     (6.0, "moderate"), (7.0, "strong"), (8.0, "major"),
 )  # fmt: skip
 
-# C0/C1 control characters plus Unicode bidi marks, overrides and isolates (text spoofing).
+# Control characters, bidi controls (text spoofing) and lone surrogates (SQLite can't store them).
 # Listed as code points so this source file contains no bidi characters itself.
 _UNSAFE_CODEPOINTS = (
     *range(0x00, 0x20), *range(0x7F, 0xA0), 0x200E, 0x200F,
-    *range(0x202A, 0x202F), *range(0x2066, 0x206A),
+    *range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0xD800, 0xE000),
 )  # fmt: skip
 _TO_SPACE = dict.fromkeys(_UNSAFE_CODEPOINTS, " ")
 _DISTANCE_PREFIX = re.compile(r"^\d+(?:\.\d+)?\s*km\s+[NSEW]{1,3}\s+of\s+", re.IGNORECASE)
@@ -91,6 +91,13 @@ def magnitude_class(mag: float) -> str:
     return next((label for upper, label in MAG_CLASSES if mag < upper), "great")
 
 
+def _label(value: Any) -> str | None:
+    """Clean an optional category such as 'quarry blast'; None if it is missing or not text."""
+    if not isinstance(value, str):
+        return None
+    return clean_text(value, MAX_LABEL_LEN).lower() or None
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -144,7 +151,19 @@ def _parse(feature: Any) -> dict[str, Any] | str:
         "latitude": float(raw["latitude"]),
         "longitude": float(raw["longitude"]),
         "depth_km": None if depth is None else float(depth),
+        "event_type": _label(props.get("type")),
+        "status": _label(props.get("status")),
+        "mag_type": _label(props.get("magType")),
     }
+
+
+def listed_ids(features: Iterable[Any]) -> list[str]:
+    """Every id in the raw feed, including rows that transform() rejects.
+
+    A row that fails validation today is still a real event, so its stored copy must stay.
+    """
+    ids = (feature.get("id") for feature in features if isinstance(feature, dict))
+    return [clean_text(eq_id, MAX_ID_LEN) for eq_id in ids if isinstance(eq_id, str)]
 
 
 def transform(features: Iterable[Any]) -> tuple[pd.DataFrame, QualityReport]:

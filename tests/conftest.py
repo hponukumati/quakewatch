@@ -19,11 +19,20 @@ def make_feature():
         depth: Any = 7.5,
         time: Any = 1_790_000_000_000,
         updated: Any = None,
+        event_type: Any = "earthquake",
     ) -> dict[str, Any]:
         return {
             "type": "Feature",
             "id": eq_id,
-            "properties": {"mag": mag, "place": place, "time": time, "updated": updated or time},
+            "properties": {
+                "mag": mag,
+                "place": place,
+                "time": time,
+                "updated": updated or time,
+                "type": event_type,
+                "status": "reviewed",
+                "magType": "ml",
+            },
             "geometry": {"type": "Point", "coordinates": [lon, lat, depth]},
         }
 

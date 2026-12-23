@@ -54,6 +54,13 @@ def test_scheduled_publish_never_runs_on_forks():
     assert pages["jobs"]["deploy"]["needs"] == "build"
 
 
+def test_publish_always_reads_the_30_day_feed():
+    # A shorter window misses events that USGS adds, revises or withdraws later than that.
+    pages = load(ROOT / ".github" / "workflows" / "pages.yml")
+    runs = [step.get("run", "") for step in pages["jobs"]["build"]["steps"]]
+    assert sum("python -m quakewatch" in run and "--window month" in run for run in runs) == 1
+
+
 def test_installs_require_hashes():
     for path in WORKFLOWS:
         for line in path.read_text(encoding="utf-8").splitlines():

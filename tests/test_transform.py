@@ -6,10 +6,12 @@ from quakewatch.errors import DataQualityError
 from quakewatch.sources import sample_feed
 from quakewatch.transform import (
     MAX_ID_LEN,
+    MAX_LABEL_LEN,
     MAX_PLACE_LEN,
     QualityReport,
     clean_text,
     derive_region,
+    listed_ids,
     magnitude_class,
     transform,
 )
@@ -103,6 +105,11 @@ def test_clean_text_keeps_unicode_letters():
     assert clean_text("3 km E of Pāhala,\tHawaii\n", 200) == "3 km E of Pāhala, Hawaii"
 
 
+def test_lone_surrogates_are_stripped():
+    # Valid JSON ("\\ud800") that SQLite cannot encode: it would crash every run.
+    assert clean_text("Bad \ud800 place, CA", 200) == "Bad place, CA"
+
+
 def test_missing_depth_and_updated_are_tolerated(make_feature):
     feature = make_feature(time=1_790_000_000_000)
     feature["geometry"]["coordinates"] = [-118.0, 35.0]
@@ -144,6 +151,36 @@ def test_magnitude_class(mag, label):
 def test_derived_columns_present(make_feature):
     events, _ = transform([make_feature(mag=6.1, place="5 km S of Town, Chile")])
     assert events.iloc[0][["region", "mag_class"]].tolist() == ["Chile", "strong"]
+
+
+def test_event_details_are_captured(make_feature):
+    events, _ = transform([make_feature(event_type="Quarry Blast")])
+    details = events.iloc[0][["event_type", "status", "mag_type"]].tolist()
+    assert details == ["quarry blast", "reviewed", "ml"]
+
+
+@pytest.mark.parametrize("value", [None, 7, ["earthquake"], "", "\x00"])
+def test_unusable_event_type_is_unknown_not_rejected(make_feature, value):
+    events, report = transform([make_feature(event_type=value)])
+    assert report.rejected == 0
+    assert events.iloc[0]["event_type"] is None
+
+
+def test_event_details_are_cleaned_and_capped(make_feature):
+    events, _ = transform([make_feature(event_type="a\x1bb" + "z" * 500)])
+    assert events.iloc[0]["event_type"].startswith("a bz")
+    assert len(events.iloc[0]["event_type"]) == MAX_LABEL_LEN
+
+
+def test_listed_ids_include_rejected_rows_and_skip_junk(make_feature):
+    features = [make_feature("a"), make_feature("b", mag=None), make_feature(7), "junk", None]
+    assert listed_ids(features) == ["a", "b"]
+
+
+def test_listed_ids_are_cleaned_like_stored_ids(make_feature):
+    features = [make_feature("x\x00y" + "z" * 500)]
+    events, _ = transform(features)
+    assert listed_ids(features) == events["id"].tolist()
 
 
 # --- Rejection threshold ------------------------------------------------------------------

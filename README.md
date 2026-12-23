@@ -33,8 +33,8 @@ flowchart LR
 | Module | Responsibility |
 | --- | --- |
 | [`quakewatch/sources.py`](quakewatch/sources.py) | `usgs`: live feed, allowlisted and size-capped. `sample`: a deterministic offline fixture with dirty and hostile rows. |
-| [`quakewatch/transform.py`](quakewatch/transform.py) | GeoJSON to DataFrame, drop reasons, `region` and `mag_class`, the quality report and the 20% rule. |
-| [`quakewatch/store.py`](quakewatch/store.py) | SQLite schema, idempotent upserts, the `runs` log, the time index. All SQL is parameterized. |
+| [`quakewatch/transform.py`](quakewatch/transform.py) | GeoJSON to DataFrame, drop reasons, `region` and `mag_class`, event type and review status, the quality report and the 20% rule. |
+| [`quakewatch/store.py`](quakewatch/store.py) | SQLite schema and migrations, idempotent upserts, removal of events USGS withdrew, the `runs` log, the time index. All SQL is parameterized. |
 | [`quakewatch/dashboard.py`](quakewatch/dashboard.py) | Header stats plus three Plotly charts, written as a static site that works under the CSP. |
 | [`quakewatch/pipeline.py`](quakewatch/pipeline.py) | The CLI. Wires the steps together, logs each run, exits non-zero on any failure. |
 
@@ -79,7 +79,7 @@ Then open <http://127.0.0.1:8000>. For live data, use `--source usgs` (needs net
 | `--db` | path to the SQLite file; must not be inside `--out` | `data/quakes.db` |
 | `--out` | site output directory | `site` |
 
-The exit code is `0` on success. It is `1` when the fetch fails, the feed is malformed, every row is rejected, more than 20% of rows are rejected, or `--db` is inside `--out`. In each of those cases nothing is published.
+The exit code is `0` on success. It is `1` when the fetch fails, the feed is malformed, every row is rejected, more than 20% of rows are rejected, more than 10% of the stored events have vanished from the feed, or `--db` is inside `--out`. In each of those cases nothing is published.
 
 ### Checks
 
@@ -122,11 +122,25 @@ Strings are cleaned on ingest: control characters and Unicode bidi overrides are
 - `region` is the text after the last comma in `place`.
 - `mag_class` follows the USGS classes: micro, minor, light, moderate, strong, major, great.
 
+### What counts as an earthquake
+
+The USGS feed also lists quarry blasts, explosions, ice quakes and similar events, about 1.5% of it. They are stored with their `event_type`, but the dashboard counts and draws only earthquakes. `status` (automatic or reviewed) and `mag_type` are stored too.
+
+### Revised and withdrawn events
+
+USGS keeps correcting its catalog for weeks. It revises magnitudes, adds late events, withdraws false detections, and merges two reports of one event under a single id. Every publish run therefore reads the full 30-day feed and makes the stored events in that period match it:
+
+- A revised event replaces the stored copy, and a late one is added.
+- A stored event whose id is no longer listed is deleted. An id that is listed but fails validation still counts as listed, so its last good copy stays.
+- If more than 10% of the period's stored events would be deleted, the run fails and changes nothing, because that points to a truncated feed.
+
+**Limit:** once an event is more than 30 days old it has left the feed, so later corrections to it are not picked up. Events that had already left the feed when `event_type` was added have an unknown type and are counted as earthquakes.
+
 ## Deploying to GitHub Pages
 
 1. Push the repository to GitHub with `main` as the default branch.
 2. **Settings → Pages → Build and deployment → Source: GitHub Actions.**
-3. **Actions → Publish dashboard → Run workflow.** The first run finds no cached history, so it fetches the 30-day `month` feed. After that, the [schedule](.github/workflows/pages.yml) (every 6 hours) fetches the `week` feed, which overlaps generously.
+3. **Actions → Publish dashboard → Run workflow.** The first run finds no cached history and stores the 30-day `month` feed. After that, the [schedule](.github/workflows/pages.yml) (every 6 hours) fetches the same feed and updates the stored history to match it.
 4. The site appears at `https://<user>.github.io/quakewatch/`.
 
 The publish workflow only runs in `hponukumati/quakewatch`, never in forks. If you fork or rename the repo, change the `if:` guard in `pages.yml` and `tests/test_workflows.py`. Then apply the GitHub settings listed in [SECURITY.md](SECURITY.md#recommended-github-settings).

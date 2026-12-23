@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 ALLOWED_HOSTS = frozenset({"earthquake.usgs.gov"})
 FEED_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_{window}.geojson"
-WINDOWS = ("day", "week", "month")
+WINDOWS = {"day": 1, "week": 7, "month": 30}  # feed name -> days it covers
 USER_AGENT = f"QuakeWatch/{__version__} (+https://github.com/hponukumati/quakewatch)"
 MAX_RESPONSE_BYTES = 25 * 1024 * 1024
 TIMEOUT = httpx.Timeout(10.0, read=30.0)
@@ -68,7 +68,7 @@ def fetch_usgs(
 ) -> dict[str, Any]:
     """Fetch the USGS 'all earthquakes' summary feed for window (day, week or month)."""
     if window not in WINDOWS:
-        raise ValueError(f"window must be one of {WINDOWS}, got {window!r}")
+        raise ValueError(f"window must be one of {list(WINDOWS)}, got {window!r}")
     return fetch_feed(FEED_URL.format(window=window), transport=transport, sleep=sleep)
 
 
@@ -193,7 +193,15 @@ def _feature(
     return {
         "type": "Feature",
         "id": eq_id,
-        "properties": {"mag": mag, "place": place, "time": millis, "updated": millis},
+        "properties": {
+            "mag": mag,
+            "place": place,
+            "time": millis,
+            "updated": millis,
+            "type": "earthquake",
+            "status": "reviewed",
+            "magType": "ml",
+        },
         "geometry": {"type": "Point", "coordinates": [lon, lat, depth]},
     }
 

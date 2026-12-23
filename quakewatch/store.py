@@ -12,8 +12,15 @@ from pathlib import Path
 
 import pandas as pd
 
+from quakewatch.errors import DataQualityError
 from quakewatch.transform import COLUMNS, QualityReport
 
+# In the 30 days to 2026-12-22 USGS deleted 279 of about 10,800 events (3%); merged ids come on
+# top. A single run that removes far more than that has probably read a truncated feed.
+MAX_WITHDRAWN_RATIO = 0.10
+
+# The original tables. Later changes go in MIGRATIONS, never here: CREATE TABLE IF NOT EXISTS
+# does nothing to the database restored from the CI cache.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS quakes (
     id          TEXT PRIMARY KEY,
@@ -43,17 +50,38 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 """
 
+# Applied in order; PRAGMA user_version counts how many a database already has. New columns are
+# NULL ("unknown") for events that left the feed before the column existed.
+MIGRATIONS = (
+    """
+    BEGIN;
+    ALTER TABLE quakes ADD COLUMN event_type TEXT;
+    ALTER TABLE quakes ADD COLUMN status TEXT;
+    ALTER TABLE quakes ADD COLUMN mag_type TEXT;
+    PRAGMA user_version = 1;
+    COMMIT;
+    """,
+)
+
 # Revisions (same id, newer `updated`) replace the stored row; stale copies are ignored.
 UPSERT = """
 INSERT INTO quakes (id, time_ms, updated_ms, mag, place, region, mag_class,
-                    latitude, longitude, depth_km)
+                    latitude, longitude, depth_km, event_type, status, mag_type)
 VALUES (:id, :time_ms, :updated_ms, :mag, :place, :region, :mag_class,
-        :latitude, :longitude, :depth_km)
+        :latitude, :longitude, :depth_km, :event_type, :status, :mag_type)
 ON CONFLICT (id) DO UPDATE SET
     time_ms = excluded.time_ms, updated_ms = excluded.updated_ms, mag = excluded.mag,
     place = excluded.place, region = excluded.region, mag_class = excluded.mag_class,
-    latitude = excluded.latitude, longitude = excluded.longitude, depth_km = excluded.depth_km
+    latitude = excluded.latitude, longitude = excluded.longitude, depth_km = excluded.depth_km,
+    event_type = excluded.event_type, status = excluded.status, mag_type = excluded.mag_type
 WHERE excluded.updated_ms >= quakes.updated_ms
+"""
+
+# USGS withdraws events and merges duplicates under one id; the other ids leave the feed.
+COUNT_BETWEEN = "SELECT COUNT(*) FROM quakes WHERE time_ms BETWEEN ? AND ?"
+DELETE_WITHDRAWN = """
+DELETE FROM quakes
+WHERE time_ms BETWEEN ? AND ? AND id NOT IN (SELECT value FROM json_each(?))
 """
 
 INSERT_RUN = """
@@ -62,14 +90,16 @@ INSERT INTO runs (started_at, finished_at, source, feed_window, status,
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
-SELECT_EVENTS = """
+# The feed also lists quarry blasts, explosions and ice quakes. Rows with an unknown type are
+# from before it was stored; they count, because over 98% of the feed is earthquakes.
+SELECT_EARTHQUAKES = """
 SELECT id, time_ms, updated_ms, mag, place, region, mag_class, latitude, longitude, depth_km
-FROM quakes ORDER BY time_ms
+FROM quakes WHERE event_type IS NULL OR event_type = 'earthquake' ORDER BY time_ms
 """
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    """Open or create the database.
+    """Open or create the database and bring it up to the current schema.
 
     The file may come back from a CI cache, so it is treated as untrusted: with
     trusted_schema OFF, views and triggers inside it cannot call functions with side effects.
@@ -78,16 +108,37 @@ def connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA trusted_schema = OFF")
     conn.executescript(SCHEMA)
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    for migration in MIGRATIONS[version:]:
+        conn.executescript(migration)
     return conn
 
 
 def upsert(conn: sqlite3.Connection, events: pd.DataFrame) -> int:
-    """Insert or update events in one transaction. Re-running with the same data is a no-op."""
+    """Insert or update events; re-running with the same data is a no-op. The caller commits."""
     frame = events[COLUMNS]
     rows = frame.astype(object).where(frame.notna(), None).to_dict("records")
-    with conn:
-        conn.executemany(UPSERT, rows)
+    conn.executemany(UPSERT, rows)
     return len(rows)
+
+
+def remove_withdrawn(
+    conn: sqlite3.Connection, listed_ids: list[str], since_ms: int, until_ms: int
+) -> int:
+    """Delete stored events in a period the feed covers but no longer lists. The caller commits.
+
+    Raises DataQualityError if that is more than MAX_WITHDRAWN_RATIO of the period's events, so
+    the caller's transaction rolls back.
+    """
+    period = (since_ms, until_ms)
+    stored = conn.execute(COUNT_BETWEEN, period).fetchone()[0]
+    removed = conn.execute(DELETE_WITHDRAWN, (*period, json.dumps(listed_ids))).rowcount
+    if removed > stored * MAX_WITHDRAWN_RATIO:
+        raise DataQualityError(
+            f"{removed}/{stored} stored events are missing from the feed, over the "
+            f"{MAX_WITHDRAWN_RATIO:.0%} limit; the feed may be truncated"
+        )
+    return removed
 
 
 def record_run(
@@ -118,5 +169,5 @@ def record_run(
         )
 
 
-def load_events(conn: sqlite3.Connection) -> pd.DataFrame:
-    return pd.read_sql_query(SELECT_EVENTS, conn)
+def load_earthquakes(conn: sqlite3.Connection) -> pd.DataFrame:
+    return pd.read_sql_query(SELECT_EARTHQUAKES, conn)
