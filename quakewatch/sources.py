@@ -193,7 +193,15 @@ def _feature(
     return {
         "type": "Feature",
         "id": eq_id,
-        "properties": {"mag": mag, "place": place, "time": millis, "updated": millis},
+        "properties": {
+            "mag": mag,
+            "place": place,
+            "time": millis,
+            "updated": millis,
+            "type": "earthquake",
+            "status": "reviewed",
+            "magType": "ml",
+        },
         "geometry": {"type": "Point", "coordinates": [lon, lat, depth]},
     }
 

@@ -6,6 +6,7 @@ from quakewatch.errors import DataQualityError
 from quakewatch.sources import sample_feed
 from quakewatch.transform import (
     MAX_ID_LEN,
+    MAX_LABEL_LEN,
     MAX_PLACE_LEN,
     QualityReport,
     clean_text,
@@ -149,6 +150,25 @@ def test_magnitude_class(mag, label):
 def test_derived_columns_present(make_feature):
     events, _ = transform([make_feature(mag=6.1, place="5 km S of Town, Chile")])
     assert events.iloc[0][["region", "mag_class"]].tolist() == ["Chile", "strong"]
+
+
+def test_event_details_are_captured(make_feature):
+    events, _ = transform([make_feature(event_type="Quarry Blast")])
+    details = events.iloc[0][["event_type", "status", "mag_type"]].tolist()
+    assert details == ["quarry blast", "reviewed", "ml"]
+
+
+@pytest.mark.parametrize("value", [None, 7, ["earthquake"], "", "\x00"])
+def test_unusable_event_type_is_unknown_not_rejected(make_feature, value):
+    events, report = transform([make_feature(event_type=value)])
+    assert report.rejected == 0
+    assert events.iloc[0]["event_type"] is None
+
+
+def test_event_details_are_cleaned_and_capped(make_feature):
+    events, _ = transform([make_feature(event_type="a\x1bb" + "z" * 500)])
+    assert events.iloc[0]["event_type"].startswith("a bz")
+    assert len(events.iloc[0]["event_type"]) == MAX_LABEL_LEN
 
 
 # --- Rejection threshold ------------------------------------------------------------------

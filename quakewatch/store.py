@@ -14,6 +14,8 @@ import pandas as pd
 
 from quakewatch.transform import COLUMNS, QualityReport
 
+# The original tables. Later changes go in MIGRATIONS, never here: CREATE TABLE IF NOT EXISTS
+# does nothing to the database restored from the CI cache.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS quakes (
     id          TEXT PRIMARY KEY,
@@ -43,16 +45,30 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 """
 
+# Applied in order; PRAGMA user_version counts how many a database already has. New columns are
+# NULL ("unknown") for events that left the feed before the column existed.
+MIGRATIONS = (
+    """
+    BEGIN;
+    ALTER TABLE quakes ADD COLUMN event_type TEXT;
+    ALTER TABLE quakes ADD COLUMN status TEXT;
+    ALTER TABLE quakes ADD COLUMN mag_type TEXT;
+    PRAGMA user_version = 1;
+    COMMIT;
+    """,
+)
+
 # Revisions (same id, newer `updated`) replace the stored row; stale copies are ignored.
 UPSERT = """
 INSERT INTO quakes (id, time_ms, updated_ms, mag, place, region, mag_class,
-                    latitude, longitude, depth_km)
+                    latitude, longitude, depth_km, event_type, status, mag_type)
 VALUES (:id, :time_ms, :updated_ms, :mag, :place, :region, :mag_class,
-        :latitude, :longitude, :depth_km)
+        :latitude, :longitude, :depth_km, :event_type, :status, :mag_type)
 ON CONFLICT (id) DO UPDATE SET
     time_ms = excluded.time_ms, updated_ms = excluded.updated_ms, mag = excluded.mag,
     place = excluded.place, region = excluded.region, mag_class = excluded.mag_class,
-    latitude = excluded.latitude, longitude = excluded.longitude, depth_km = excluded.depth_km
+    latitude = excluded.latitude, longitude = excluded.longitude, depth_km = excluded.depth_km,
+    event_type = excluded.event_type, status = excluded.status, mag_type = excluded.mag_type
 WHERE excluded.updated_ms >= quakes.updated_ms
 """
 
@@ -69,7 +85,7 @@ FROM quakes ORDER BY time_ms
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    """Open or create the database.
+    """Open or create the database and bring it up to the current schema.
 
     The file may come back from a CI cache, so it is treated as untrusted: with
     trusted_schema OFF, views and triggers inside it cannot call functions with side effects.
@@ -78,6 +94,9 @@ def connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA trusted_schema = OFF")
     conn.executescript(SCHEMA)
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    for migration in MIGRATIONS[version:]:
+        conn.executescript(migration)
     return conn
 
 

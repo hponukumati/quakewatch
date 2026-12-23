@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime
 
 import pytest
@@ -10,6 +11,7 @@ from quakewatch.errors import FetchError
 from quakewatch.transform import QualityReport, transform
 
 HOSTILE_ID = "x'); DROP TABLE quakes;--"
+DETAIL_COLUMNS = {"event_type", "status", "mag_type"}
 
 
 @pytest.fixture
@@ -67,6 +69,57 @@ def test_time_index_exists(conn):
 
 def test_untrusted_schema_is_disabled(conn):
     assert conn.execute("PRAGMA trusted_schema").fetchone() == (0,)
+
+
+# --- Migration of a database restored from the CI cache ------------------------------------
+
+
+@pytest.fixture
+def old_db(tmp_path):
+    """A database as the first release wrote it: no detail columns, user_version 0."""
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(store.SCHEMA)
+        conn.execute(
+            "INSERT INTO quakes VALUES ('old1', 1000, 1000, 4.5, 'A, CA', 'CA', 'light', 1, 2, 3)"
+        )
+    conn.close()
+    return path
+
+
+def columns(conn) -> set[str]:
+    return {row[1] for row in conn.execute("PRAGMA table_info(quakes)")}
+
+
+def test_old_database_is_migrated_without_losing_rows(old_db, make_feature):
+    conn = store.connect(old_db)
+    assert columns(conn) >= DETAIL_COLUMNS
+    row = conn.execute("SELECT id, mag, event_type, status, mag_type FROM quakes").fetchall()
+    assert row == [("old1", 4.5, None, None, None)]
+    store.upsert(conn, events_from(make_feature("new1", event_type="explosion")))
+    assert conn.execute("SELECT event_type FROM quakes WHERE id = 'new1'").fetchone() == (
+        "explosion",
+    )
+    conn.close()
+
+
+def test_migrating_twice_changes_nothing(old_db):
+    store.connect(old_db).close()
+    conn = store.connect(old_db)
+    assert conn.execute("PRAGMA user_version").fetchone() == (len(store.MIGRATIONS),)
+    assert count(conn) == 1
+    conn.close()
+
+
+def test_failed_migration_leaves_the_database_unchanged(old_db, monkeypatch):
+    broken = store.MIGRATIONS[0].replace("PRAGMA user_version = 1;", "SELECT * FROM missing;")
+    monkeypatch.setattr(store, "MIGRATIONS", (broken,))
+    with pytest.raises(sqlite3.OperationalError):
+        store.connect(old_db)
+    with sqlite3.connect(old_db) as conn:
+        assert not columns(conn) & DETAIL_COLUMNS
+        assert conn.execute("PRAGMA user_version").fetchone() == (0,)
+    conn.close()
 
 
 def test_missing_depth_is_stored_as_null(conn, make_feature):
