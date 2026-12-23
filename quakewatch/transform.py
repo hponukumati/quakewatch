@@ -31,11 +31,12 @@ MAG_CLASSES = (
     (6.0, "moderate"), (7.0, "strong"), (8.0, "major"),
 )  # fmt: skip
 
-# C0/C1 control characters plus Unicode bidi marks, overrides and isolates (text spoofing).
+# C0/C1 control characters plus Unicode bidi marks, overrides and isolates (text spoofing),
+# and lone surrogates, which JSON can carry but SQLite cannot store.
 # Listed as code points so this source file contains no bidi characters itself.
 _UNSAFE_CODEPOINTS = (
     *range(0x00, 0x20), *range(0x7F, 0xA0), 0x200E, 0x200F,
-    *range(0x202A, 0x202F), *range(0x2066, 0x206A),
+    *range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0xD800, 0xE000),
 )  # fmt: skip
 _TO_SPACE = dict.fromkeys(_UNSAFE_CODEPOINTS, " ")
 _DISTANCE_PREFIX = re.compile(r"^\d+(?:\.\d+)?\s*km\s+[NSEW]{1,3}\s+of\s+", re.IGNORECASE)

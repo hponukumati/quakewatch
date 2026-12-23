@@ -103,6 +103,11 @@ def test_clean_text_keeps_unicode_letters():
     assert clean_text("3 km E of Pāhala,\tHawaii\n", 200) == "3 km E of Pāhala, Hawaii"
 
 
+def test_lone_surrogates_are_stripped():
+    # Valid JSON ("\\ud800") that SQLite cannot encode: it would crash every run.
+    assert clean_text("Bad \ud800 place, CA", 200) == "Bad place, CA"
+
+
 def test_missing_depth_and_updated_are_tolerated(make_feature):
     feature = make_feature(time=1_790_000_000_000)
     feature["geometry"]["coordinates"] = [-118.0, 35.0]
