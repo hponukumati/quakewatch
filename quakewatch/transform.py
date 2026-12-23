@@ -22,9 +22,8 @@ MAX_REJECT_RATIO = 0.20
 MAX_ID_LEN, MAX_PLACE_LEN, MAX_LABEL_LEN = 64, 200, 32
 MAX_TIME_MS = 4_102_444_800_000  # 2100-01-01 UTC: later is corrupt (and overflows pandas)
 COLUMNS = [
-    "id", "time_ms", "updated_ms", "mag", "place", "region",
-    "mag_class", "latitude", "longitude", "depth_km",
-    "event_type", "status", "mag_type",
+    "id", "time_ms", "updated_ms", "mag", "place", "region", "mag_class",
+    "latitude", "longitude", "depth_km", "event_type", "status", "mag_type",
 ]  # fmt: skip
 # (exclusive upper bound, label), the USGS / Michigan Tech magnitude classes.
 MAG_CLASSES = (
@@ -32,8 +31,7 @@ MAG_CLASSES = (
     (6.0, "moderate"), (7.0, "strong"), (8.0, "major"),
 )  # fmt: skip
 
-# C0/C1 control characters plus Unicode bidi marks, overrides and isolates (text spoofing),
-# and lone surrogates, which JSON can carry but SQLite cannot store.
+# Control characters, bidi controls (text spoofing) and lone surrogates (SQLite can't store them).
 # Listed as code points so this source file contains no bidi characters itself.
 _UNSAFE_CODEPOINTS = (
     *range(0x00, 0x20), *range(0x7F, 0xA0), 0x200E, 0x200F,

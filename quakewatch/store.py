@@ -15,8 +15,8 @@ import pandas as pd
 from quakewatch.errors import DataQualityError
 from quakewatch.transform import COLUMNS, QualityReport
 
-# About 3% is expected on the first run after this check was added. Far more than that means a
-# truncated feed, not real withdrawals.
+# In the 30 days to 2026-12-22 USGS deleted 279 of about 10,800 events (3%); merged ids come on
+# top. A single run that removes far more than that has probably read a truncated feed.
 MAX_WITHDRAWN_RATIO = 0.10
 
 # The original tables. Later changes go in MIGRATIONS, never here: CREATE TABLE IF NOT EXISTS

@@ -26,7 +26,7 @@ Initial review, 2026-11-15. The brief asked for any existing code to be reviewed
 | 3 | plotly.js fetches map outlines from `cdn.plot.ly` at runtime: a third-party request, blocked by `connect-src 'none'`. | Vendored `world_110m.json`, pinned by SHA-256, and preloaded into `window.PlotlyGeoAssets` from a local script. | `quakewatch/dashboard.py:40`, `:231` |
 | 4 | Plotly's standard HTML output uses an inline `<script>`, which `script-src 'self'` blocks. | Figure JSON goes to `figures.js` and render code to `app.js`; the page has zero inline scripts. | `quakewatch/dashboard.py:80`; `quakewatch/static/app.js` |
 | 5 | Plotly hover text decodes `&lt; &gt; &amp;` but shows `&quot;` literally. | Chart text uses `html.escape(quote=False)`. This is safe because `<` is always escaped, so no tag or attribute can form. The page template still escapes quotes. | `quakewatch/dashboard.py:57` |
-| 6 | A huge `updated` value from the feed would overflow SQLite's INTEGER and crash the run (denial of service by data). | `updated` is bounded like `time`; out-of-range values fall back to the event time. | `quakewatch/transform.py:132`; `tests/test_transform.py::test_out_of_range_updated_falls_back_to_time` |
+| 6 | A huge `updated` value from the feed would overflow SQLite's INTEGER and crash the run (denial of service by data). | `updated` is bounded like `time`; out-of-range values fall back to the event time. | `quakewatch/transform.py:139`; `tests/test_transform.py::test_out_of_range_updated_falls_back_to_time` |
 | 7 | `gitleaks-action` needs `GITHUB_TOKEN` (and a license for organizations), which conflicts with "no secrets". | CI downloads the gitleaks release binary pinned by version and SHA-256 and runs it directly. | `.github/workflows/ci.yml:64-81` |
 | 8 | Bandit B613 (Trojan Source) flagged bidi escape sequences in source. | Bidi code points are written as numbers, so the source contains none; no `# nosec`. | `quakewatch/transform.py:36` |
 | 9 | Functional: plotly.js 4 defaults `geo.fitbounds` to `"locations"`, which throws for scattergeo, and the map failed to draw. | `fitbounds=False`. | `quakewatch/dashboard.py:217` |
@@ -86,7 +86,7 @@ Line numbers are as of the initial commit series.
 | No f-string HTML with feed data | Template `quakewatch/templates/index.html.j2`; hover text uses a static `hovertemplate` plus escaped `customdata` (`dashboard.py:185`) | same as above |
 | Cap string lengths; strip control characters | `transform.py:22` (place 200, id 64), `:36` (C0/C1 controls and bidi characters), `:79` (`clean_text`) | `tests/test_transform.py::test_strings_are_cleaned_and_capped` |
 | Full-pipeline XSS test | Sample fixture with hostile rows, `sources.py:180` | `tests/test_pipeline.py::test_hostile_feed_strings_render_inert` (parses the HTML: only our 4 local scripts, no inline script, no `on*` attributes) |
-| Feed URLs never rendered | Only `id, time, mag, place, coordinates, updated` are read; feed-supplied `url`/`detail` links are ignored. | `transform.py:98` |
+| Feed URLs never rendered | Only `id, time, mag, place, coordinates, updated, type, status, magType` are read; feed-supplied `url`/`detail` links are ignored. | `transform.py:105` |
 
 ### 2. Network and ingestion
 
@@ -96,10 +96,10 @@ Line numbers are as of the initial commit series.
 | Never follow redirects off the allowlist | Request hook checks every hop: `sources.py:57`, `:89` | `::test_redirect_off_allowlist_is_not_followed`, `::test_redirect_within_allowlist_is_followed` |
 | Timeouts, limited retries with backoff | `sources.py:30-31` (10 s connect, 30 s read, 3 attempts), `:100` (1 s, 2 s backoff; only for transport errors, 429 and 5xx) | `::test_retries_transient_errors_with_backoff`, `::test_gives_up_after_max_attempts`, `::test_client_errors_are_not_retried` |
 | Max response size (25 MB), streamed | `sources.py:29`, `:104-119`; counts decompressed bytes, so gzip bombs are caught too | `::test_streamed_response_over_limit_is_aborted`, `::test_declared_content_length_over_limit_is_aborted` |
-| Defensive JSON shape check; no eval or pickle | `sources.py:128` (`json.loads`, rejects NaN/Infinity, catches deep nesting); `transform.py:98` checks each feature | `::test_parse_feed_rejects_bad_shapes`, `tests/test_transform.py::test_malformed_features` |
+| Defensive JSON shape check; no eval or pickle | `sources.py:128` (`json.loads`, rejects NaN/Infinity, catches deep nesting); `transform.py:105` checks each feature | `::test_parse_feed_rejects_bad_shapes`, `tests/test_transform.py::test_malformed_features` |
 | Descriptive User-Agent; never log responses | `sources.py:28`; only byte counts and status are logged (`:120`) | `::test_sends_descriptive_user_agent` |
-| Fail on bad data | `transform.py:58`: fails if nothing is accepted or more than 20% is rejected; `pipeline.py:37`, `:68` exit 1 before rendering | `tests/test_transform.py::test_*_rejected_*`, `tests/test_pipeline.py::test_too_many_rejections_fail_without_publishing` |
-| No string-built SQL | Every statement is a constant with placeholders: `store.py:47`, `:59`, `:65`, `:89` | `tests/test_store.py::test_sql_injection_in_id_is_stored_as_plain_text` |
+| Fail on bad data | `transform.py:58`: fails if nothing is accepted or more than 20% is rejected; `pipeline.py:38`, `:78` exit 1 before rendering. `store.py:136`: fails and rolls back if more than 10% of the stored events in the feed's period have vanished from it (truncated feed). | `tests/test_transform.py::test_*_rejected_*`, `tests/test_pipeline.py::test_too_many_rejections_fail_without_publishing`, `::test_truncated_feed_fails_without_publishing` |
+| No string-built SQL | Every statement is a constant with placeholders: `store.py:55`, `:67`, `:81`, `:82`, `:87`, `:95` | `tests/test_store.py::test_sql_injection_in_id_is_stored_as_plain_text`, `::test_hostile_listed_ids_are_only_data` |
 
 ### 3. Front-end hardening
 
@@ -137,7 +137,7 @@ Line numbers are as of the initial commit series.
 | `.gitignore` covers `data/`, `site/`, `.env`, `*.db` | `.gitignore` (also SQLite journals and `.env.*`) |
 | Pre-commit with ruff, gitleaks, detect-private-key | `.pre-commit-config.yaml`, revisions pinned to commit SHAs |
 | No eval/exec, `shell=True`, pickle or `yaml.load` | None in the package; bandit and ruff `S` rules enforce it. The workflow test uses `yaml.safe_load`. |
-| Restored database treated as untrusted | `store.py:79` sets `PRAGMA trusted_schema = OFF` (tested in `tests/test_store.py::test_untrusted_schema_is_disabled`) |
+| Restored database treated as untrusted | `store.py:109` sets `PRAGMA trusted_schema = OFF` (tested in `tests/test_store.py::test_untrusted_schema_is_disabled`) |
 
 ### 6. Self-hosting
 
@@ -145,7 +145,7 @@ Documented as an alternative in [README.md](README.md#alternative-self-hosting-n
 
 ## Residual risks
 
-- **Upstream authenticity.** TLS proves we are talking to `earthquake.usgs.gov`, not that the data is true. A compromised USGS feed could publish false but well-formed events. They would be displayed, as inert text.
+- **Upstream authenticity.** TLS proves we are talking to `earthquake.usgs.gov`, not that the data is true. A compromised USGS feed could publish false but well-formed events. They would be displayed, as inert text. It could also withdraw real events from the last 30 days, up to 10% of them per run. Older events are outside that check, but a hostile feed could still overwrite any stored event by reusing its id.
 - **What a `<meta>` CSP can't do on GitHub Pages.** No `frame-ancestors`, `X-Frame-Options`, HSTS or other custom headers. Clickjacking a read-only page has low impact; self-hosting can add these headers.
 - **`'unsafe-inline'` styles.** Required by Plotly. CSS injection would need attacker text in a style context, and no feed data goes there.
 - **Cache integrity and availability.**
