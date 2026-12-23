@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import argparse
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from quakewatch import dashboard, store
 from quakewatch.errors import QuakeWatchError, UnsafePathError
 from quakewatch.sources import WINDOWS, fetch_usgs, sample_feed
-from quakewatch.transform import QualityReport, transform
+from quakewatch.transform import QualityReport, listed_ids, transform
 
 log = logging.getLogger("quakewatch")
 
@@ -32,10 +32,20 @@ def run(source: str, window: str, db_path: Path, out_dir: Path) -> QualityReport
     report = QualityReport()
     conn = store.connect(db_path)
     try:
-        events, report = transform(SOURCES[source](window)["features"])
+        features = SOURCES[source](window)["features"]
+        events, report = transform(features)
         log.info("quality report: %s", report.to_dict())
         report.check()
-        store.upsert(conn, events)
+        # Only the period this feed covers is checked for withdrawn events. The clock bounds it as
+        # well, so one event with a bogus old time can't expose older history to deletion.
+        window_start = started_at - timedelta(days=WINDOWS[window])
+        since_ms = max(int(events["time_ms"].min()), int(window_start.timestamp() * 1000))
+        with conn:
+            store.upsert(conn, events)
+            removed = store.remove_withdrawn(
+                conn, listed_ids(features), since_ms, int(events["time_ms"].max())
+            )
+        log.info("removed %d events that USGS withdrew or merged", removed)
         dashboard.render(store.load_events(conn), report, out_dir)
     except Exception as exc:
         store.record_run(conn, started_at, source, window, report, error=exc)

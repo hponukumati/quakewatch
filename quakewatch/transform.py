@@ -159,6 +159,15 @@ def _parse(feature: Any) -> dict[str, Any] | str:
     }
 
 
+def listed_ids(features: Iterable[Any]) -> list[str]:
+    """Every id in the raw feed, including rows that transform() rejects.
+
+    A row that fails validation today is still a real event, so its stored copy must stay.
+    """
+    ids = (feature.get("id") for feature in features if isinstance(feature, dict))
+    return [clean_text(eq_id, MAX_ID_LEN) for eq_id in ids if isinstance(eq_id, str)]
+
+
 def transform(features: Iterable[Any]) -> tuple[pd.DataFrame, QualityReport]:
     """Validate features. Duplicate ids keep the first valid occurrence."""
     report = QualityReport()

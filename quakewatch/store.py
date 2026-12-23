@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from quakewatch.errors import DataQualityError
 from quakewatch.transform import COLUMNS, QualityReport
+
+# About 3% is expected on the first run after this check was added. Far more than that means a
+# truncated feed, not real withdrawals.
+MAX_WITHDRAWN_RATIO = 0.10
 
 # The original tables. Later changes go in MIGRATIONS, never here: CREATE TABLE IF NOT EXISTS
 # does nothing to the database restored from the CI cache.
@@ -72,6 +77,13 @@ ON CONFLICT (id) DO UPDATE SET
 WHERE excluded.updated_ms >= quakes.updated_ms
 """
 
+# USGS withdraws events and merges duplicates under one id; the other ids leave the feed.
+COUNT_BETWEEN = "SELECT COUNT(*) FROM quakes WHERE time_ms BETWEEN ? AND ?"
+DELETE_WITHDRAWN = """
+DELETE FROM quakes
+WHERE time_ms BETWEEN ? AND ? AND id NOT IN (SELECT value FROM json_each(?))
+"""
+
 INSERT_RUN = """
 INSERT INTO runs (started_at, finished_at, source, feed_window, status,
                   total, accepted, rejected, reasons, error)
@@ -101,12 +113,30 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 def upsert(conn: sqlite3.Connection, events: pd.DataFrame) -> int:
-    """Insert or update events in one transaction. Re-running with the same data is a no-op."""
+    """Insert or update events; re-running with the same data is a no-op. The caller commits."""
     frame = events[COLUMNS]
     rows = frame.astype(object).where(frame.notna(), None).to_dict("records")
-    with conn:
-        conn.executemany(UPSERT, rows)
+    conn.executemany(UPSERT, rows)
     return len(rows)
+
+
+def remove_withdrawn(
+    conn: sqlite3.Connection, listed_ids: list[str], since_ms: int, until_ms: int
+) -> int:
+    """Delete stored events in a period the feed covers but no longer lists. The caller commits.
+
+    Raises DataQualityError if that is more than MAX_WITHDRAWN_RATIO of the period's events, so
+    the caller's transaction rolls back.
+    """
+    period = (since_ms, until_ms)
+    stored = conn.execute(COUNT_BETWEEN, period).fetchone()[0]
+    removed = conn.execute(DELETE_WITHDRAWN, (*period, json.dumps(listed_ids))).rowcount
+    if removed > stored * MAX_WITHDRAWN_RATIO:
+        raise DataQualityError(
+            f"{removed}/{stored} stored events are missing from the feed, over the "
+            f"{MAX_WITHDRAWN_RATIO:.0%} limit; the feed may be truncated"
+        )
+    return removed
 
 
 def record_run(

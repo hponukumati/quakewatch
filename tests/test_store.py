@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from quakewatch import store
-from quakewatch.errors import FetchError
+from quakewatch.errors import DataQualityError, FetchError
 from quakewatch.transform import QualityReport, transform
 
 HOSTILE_ID = "x'); DROP TABLE quakes;--"
@@ -69,6 +69,53 @@ def test_time_index_exists(conn):
 
 def test_untrusted_schema_is_disabled(conn):
     assert conn.execute("PRAGMA trusted_schema").fetchone() == (0,)
+
+
+# --- Events USGS withdrew -----------------------------------------------------------------
+
+
+def stored_ids(conn) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT id FROM quakes")}
+
+
+@pytest.fixture
+def history(conn, make_feature):
+    """Twenty events e0..e19 at times 1000..1019."""
+    with conn:
+        store.upsert(conn, events_from(*(make_feature(f"e{i}", time=1000 + i) for i in range(20))))
+    return conn
+
+
+def test_withdrawn_event_is_removed(history):
+    listed = [f"e{i}" for i in range(20) if i != 7]
+    assert store.remove_withdrawn(history, listed, 1000, 1019) == 1
+    assert stored_ids(history) == set(listed)
+
+
+def test_events_outside_the_period_are_kept(history):
+    # The feed covers 1005..1015, so nothing it says applies to the other events.
+    listed = [f"e{i}" for i in range(5, 16)]
+    assert store.remove_withdrawn(history, listed, 1005, 1015) == 0
+    assert count(history) == 20
+
+
+def test_removal_limit_is_inclusive(history):
+    listed = [f"e{i}" for i in range(2, 20)]
+    assert store.remove_withdrawn(history, listed, 1000, 1019) == 2  # exactly 10%
+
+
+def test_too_many_missing_events_roll_everything_back(history, make_feature):
+    listed = [f"e{i}" for i in range(3, 20)] + ["new"]
+    with pytest.raises(DataQualityError, match="3/21 stored events are missing"), history:
+        store.upsert(history, events_from(make_feature("new", time=1010)))
+        store.remove_withdrawn(history, listed, 1000, 1019)
+    assert stored_ids(history) == {f"e{i}" for i in range(20)}  # "new" was rolled back too
+
+
+def test_hostile_listed_ids_are_only_data(history):
+    listed = [f"e{i}" for i in range(20)] + [HOSTILE_ID, '"]', "e1' OR '1'='1"]
+    assert store.remove_withdrawn(history, listed, 1000, 1019) == 0
+    assert count(history) == 20
 
 
 # --- Migration of a database restored from the CI cache ------------------------------------

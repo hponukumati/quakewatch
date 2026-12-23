@@ -31,18 +31,15 @@ jobs:
 
       # History beyond the 30-day USGS window lives in the Actions cache (see README).
       - name: Restore earthquake history
-        id: history
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/quakes.db
           key: quakes-db-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: quakes-db-
 
+      # Always the 30-day feed: USGS adds, revises and withdraws events weeks after they happen.
       - name: Fetch, validate, store and render
-        env:
-          # A cold cache seeds 30 days; after that the week feed overlaps every 6-hour run.
-          WINDOW: ${{ steps.history.outputs.cache-matched-key != '' && 'week' || 'month' }}
-        run: python -m quakewatch --source usgs --window "$WINDOW" --db data/quakes.db --out site
+        run: python -m quakewatch --source usgs --window month --db data/quakes.db --out site
 
       - name: Check the site holds only the expected files
         run: |

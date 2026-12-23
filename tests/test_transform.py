@@ -11,6 +11,7 @@ from quakewatch.transform import (
     QualityReport,
     clean_text,
     derive_region,
+    listed_ids,
     magnitude_class,
     transform,
 )
@@ -169,6 +170,17 @@ def test_event_details_are_cleaned_and_capped(make_feature):
     events, _ = transform([make_feature(event_type="a\x1bb" + "z" * 500)])
     assert events.iloc[0]["event_type"].startswith("a bz")
     assert len(events.iloc[0]["event_type"]) == MAX_LABEL_LEN
+
+
+def test_listed_ids_include_rejected_rows_and_skip_junk(make_feature):
+    features = [make_feature("a"), make_feature("b", mag=None), make_feature(7), "junk", None]
+    assert listed_ids(features) == ["a", "b"]
+
+
+def test_listed_ids_are_cleaned_like_stored_ids(make_feature):
+    features = [make_feature("x\x00y" + "z" * 500)]
+    events, _ = transform(features)
+    assert listed_ids(features) == events["id"].tolist()
 
 
 # --- Rejection threshold ------------------------------------------------------------------
