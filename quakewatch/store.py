@@ -90,9 +90,11 @@ INSERT INTO runs (started_at, finished_at, source, feed_window, status,
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
-SELECT_EVENTS = """
+# The feed also lists quarry blasts, explosions and ice quakes. Rows with an unknown type are
+# from before it was stored; they count, because over 98% of the feed is earthquakes.
+SELECT_EARTHQUAKES = """
 SELECT id, time_ms, updated_ms, mag, place, region, mag_class, latitude, longitude, depth_km
-FROM quakes ORDER BY time_ms
+FROM quakes WHERE event_type IS NULL OR event_type = 'earthquake' ORDER BY time_ms
 """
 
 
@@ -167,5 +169,5 @@ def record_run(
         )
 
 
-def load_events(conn: sqlite3.Connection) -> pd.DataFrame:
-    return pd.read_sql_query(SELECT_EVENTS, conn)
+def load_earthquakes(conn: sqlite3.Connection) -> pd.DataFrame:
+    return pd.read_sql_query(SELECT_EARTHQUAKES, conn)

@@ -46,7 +46,7 @@ def run(source: str, window: str, db_path: Path, out_dir: Path) -> QualityReport
                 conn, listed_ids(features), since_ms, int(events["time_ms"].max())
             )
         log.info("removed %d events that USGS withdrew or merged", removed)
-        dashboard.render(store.load_events(conn), report, out_dir)
+        dashboard.render(store.load_earthquakes(conn), report, out_dir)
     except Exception as exc:
         store.record_run(conn, started_at, source, window, report, error=exc)
         raise

@@ -159,6 +159,17 @@ def test_truncated_feed_fails_without_publishing(paths, serve, recent):
     )
 
 
+def test_quarry_blast_is_stored_but_not_shown(paths, serve, recent, make_feature):
+    db, out = paths
+    blast = make_feature("blast", mag=9.1, place="Quarry, CA", event_type="quarry blast")
+    serve([*recent(), blast])
+    assert cli(db, out, window="month") == 0
+    assert query(db, "SELECT COUNT(*) FROM quakes") == [(21,)]
+    page = (out / "index.html").read_text(encoding="utf-8")
+    assert ">20</span>" in page  # earthquakes stored
+    assert "M9.1" not in page
+
+
 def test_empty_feed_fails(paths, monkeypatch):
     db, out = paths
     monkeypatch.setitem(

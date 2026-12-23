@@ -176,11 +176,18 @@ def test_missing_depth_is_stored_as_null(conn, make_feature):
     assert conn.execute("SELECT depth_km FROM quakes").fetchone() == (None,)
 
 
-def test_load_events_round_trip(conn, make_feature):
+def test_load_earthquakes_round_trip(conn, make_feature):
     store.upsert(conn, events_from(make_feature("b", time=2_000), make_feature("a", time=1_000)))
-    loaded = store.load_events(conn)
+    loaded = store.load_earthquakes(conn)
     assert loaded["id"].tolist() == ["a", "b"]  # ordered by time
     assert list(loaded.columns)[:3] == ["id", "time_ms", "updated_ms"]
+
+
+def test_only_earthquakes_and_unknown_types_are_loaded(conn, make_feature):
+    types = ["earthquake", "quarry blast", "explosion", "ice quake", None]
+    store.upsert(conn, events_from(*(make_feature(str(t), event_type=t) for t in types)))
+    assert count(conn) == 5  # everything is stored
+    assert set(store.load_earthquakes(conn)["id"]) == {"earthquake", "None"}
 
 
 def test_record_run_logs_success_and_failure(conn):
